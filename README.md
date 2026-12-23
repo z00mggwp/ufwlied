@@ -1,3 +1,5 @@
+> **Note:** This project is no longer actively developed. The code and releases stay available.
+
 # ufwlied
 
 **`ufw status` says that everything is closed. Is it?**
