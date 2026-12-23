@@ -38,6 +38,7 @@ type Port struct {
 	Service   string `json:"compose_service,omitempty"`
 	File      string `json:"compose_file,omitempty"`
 	State     State  `json:"state"`
+	Only6     bool   `json:"only_ipv6,omitempty"` // IPv4 is in a better state
 }
 
 var known = map[int]string{
@@ -76,8 +77,8 @@ func Look(h Host) ([]Port, error) {
 			for _, b := range binds {
 				hp, _ := strconv.Atoi(b.HostPort)
 				ip := net.ParseIP(b.HostIp)
-				s := four
-				if ip != nil && ip.To4() == nil {
+				s, is6 := four, ip != nil && ip.To4() == nil
+				if is6 {
 					s = six
 				}
 				p := Port{Container: strings.TrimPrefix(c.Name, "/"), Image: c.Config.Image, Address: b.HostIp, HostPort: hp, Inner: in, Proto: proto,
@@ -87,11 +88,14 @@ func Look(h Host) ([]Port, error) {
 					p.Address = ""
 					if at, ok := seen[hp]; ok {
 						if worse(p.State, out[at].State) {
-							out[at].State = p.State
+							out[at].State, out[at].Only6 = p.State, is6
+						} else if !is6 {
+							out[at].Only6 = out[at].Only6 && worse(out[at].State, p.State)
 						}
 						continue
 					}
 					seen[hp] = len(out)
+					p.Only6 = is6
 				}
 				out = append(out, p)
 			}

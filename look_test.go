@@ -90,8 +90,9 @@ func TestDockerGoesPastTheFirewall(t *testing.T) {
 func TestARuleInDockerUserHelps(t *testing.T) {
 	h := host()
 	h.Filter4 += "-A DOCKER-USER -i eth0 -p tcp -m conntrack --ctorigdstport 5432 --ctdir ORIGINAL -j DROP\n"
-	// ctdir is not known, so the answer is honest
-	want(t, states(t, h), "db unsure, web open, cache local")
+	want(t, states(t, h), "web open, db closed, cache local")
+	h.Filter4 = ufw + "-A DOCKER-USER -m geoip --source-country XX -j DROP\n"
+	want(t, states(t, h), "db unsure, web unsure, cache local")
 	h.Filter4 = ufw + "-A DOCKER-USER -i eth0 -p tcp -m tcp --dport 5432 -j DROP\n-A DOCKER-USER -j RETURN\n"
 	want(t, states(t, h), "web open, db closed, cache local")
 	h.Filter4 = ufw + "-A DOCKER-USER ! -s 10.0.0.0/8 -i eth0 -j DROP\n"
@@ -127,6 +128,14 @@ func TestIPv6(t *testing.T) {
 	h.Filter6 = "-P INPUT DROP\n-P FORWARD ACCEPT\n"
 	h.Nat6 = "-N DOCKER\n-A DOCKER ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination [fd00::2]:5432\n"
 	want(t, states(t, h), "db bypassed, web open, cache local")
+	found, _ := Look(h)
+	if !found[0].Only6 || !strings.Contains(Tell(found, false), "PostgreSQL  over IPv6") {
+		t.Error("IPv4 is closed, and that must be seen")
+	}
+	// The first rule of UFW for IPv6 is about a header that a normal packet does not have
+	h.Filter6 = "-P INPUT DROP\n-P FORWARD DROP\n-A INPUT -m rt --rt-type 0 -j DROP\n-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT\n"
+	h.Nat6 = ""
+	want(t, states(t, h), "db open, web open, cache local")
 }
 
 func TestInput(t *testing.T) {

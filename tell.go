@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 )
 
@@ -42,21 +44,26 @@ func Tell(found []Port, color bool) string {
 	default:
 		b.WriteString(paint("1", "Docker opens nothing behind the back of your firewall.") + "\n\n")
 	}
-	wide := 0
+	address := func(p Port) string {
+		if p.Address != "" {
+			return fmt.Sprintf("%s/%s", net.JoinHostPort(p.Address, strconv.Itoa(p.HostPort)), p.Proto)
+		}
+		return fmt.Sprintf("%d/%s", p.HostPort, p.Proto)
+	}
+	first, second := 0, 0
 	for _, p := range found {
-		wide = max(wide, len(p.Container))
+		first, second = max(first, len(address(p))), max(second, len(p.Container))
 	}
 	for _, p := range found {
-		address := fmt.Sprintf("%d/%s", p.HostPort, p.Proto)
-		if p.Address != "" {
-			address = p.Address + ":" + address
-		}
 		what := ""
 		if p.What != "" && (p.State == Lied || p.State == Open) {
 			what = "  " + p.What
 		}
+		if p.Only6 && (p.State == Lied || p.State == Open) {
+			what += "  over IPv6"
+		}
 		w := words[p.State]
-		fmt.Fprintf(&b, "  %-16s %-*s  %s%s\n", address, wide, p.Container, paint(w[0], w[1]), paint("1", what))
+		fmt.Fprintf(&b, "  %-*s  %-*s  %s%s\n", first, address(p), second, p.Container, paint(w[0], w[1]), paint("1", what))
 	}
 	if bad > 0 {
 		b.WriteString("\nDocker sends these ports on before UFW gets to see them. If only this server needs one, publish it like this:\n\n")

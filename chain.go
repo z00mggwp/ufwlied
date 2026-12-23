@@ -104,76 +104,77 @@ func split(line string) []string {
 	return out
 }
 
+// ends are the ways in which a chain can end for a packet. With rules that are not understood, there can be several.
+type ends uint8
+
+const (
+	accepted ends = 1 << iota
+	dropped
+	through // no rule was final
+)
+
 // Decide sends the packet through a chain such as INPUT or FORWARD.
 func (t Table) Decide(chain string, p Packet) Verdict {
-	v, done := t.walk(chain, p, 0)
-	if !done {
-		return t.policy[chain]
+	e := t.walk(chain, p, 0)
+	if e&through != 0 {
+		e &^= through
+		switch t.policy[chain] {
+		case Accept:
+			e |= accepted
+		case Drop:
+			e |= dropped
+		default:
+			return Unknown
+		}
 	}
-	return v
+	switch e {
+	case accepted:
+		return Accept
+	case dropped:
+		return Drop
+	}
+	return Unknown
 }
 
-// walk says what happens to the packet, and whether that is final
-func (t Table) walk(chain string, p Packet, depth int) (Verdict, bool) {
+func (t Table) walk(chain string, p Packet, depth int) ends {
 	if depth > 30 {
-		return Unknown, true
+		return accepted | dropped
 	}
+	var all ends
 	for _, r := range t.chains[chain] {
 		yes, sure := matches(r.args, p)
-		if sure && !yes {
+		if !yes {
 			continue
 		}
-		var v Verdict
-		done, leave := true, false
+		var e ends
+		leave := false // through this chain, and not on to its next rule
 		switch name := strings.TrimPrefix(r.target, "goto "); name {
 		case "ACCEPT":
-			v = Accept
+			e = accepted
 		case "DROP", "REJECT", "TARPIT":
-			v = Drop
+			e = dropped
 		case "RETURN":
-			done, leave = false, true
+			e, leave = through, true
 		case "", "LOG", "NFLOG", "MARK", "CONNMARK", "TCPMSS", "AUDIT", "TRACE":
 			continue
 		default:
 			if _, ok := t.chains[name]; !ok {
-				return Unknown, true
+				e = accepted | dropped | through
+				break
 			}
-			v, done = t.walk(name, p, depth+1)
-			leave = !done && name != r.target // goto does not come back
-		}
-		if !sure {
-			// Would it matter if the rule matched? Only if the rest of the way ends differently.
-			if !done && !leave {
-				continue
-			}
-			rest := Table{t.policy, map[string][]rule{}}
-			for k, c := range t.chains {
-				rest.chains[k] = c
-			}
-			rest.chains[chain] = after(t.chains[chain], r)
-			other, otherDone := rest.walk(chain, p, depth+1)
-			if done == otherDone && (v == other || !done) {
-				return other, otherDone
-			}
-			return Unknown, true
-		}
-		if done {
-			return v, true
+			e = t.walk(name, p, depth+1)
+			leave = name != r.target // goto does not come back
 		}
 		if leave {
-			return Unknown, false
+			all |= e
+		} else {
+			all |= e &^ through
+		}
+		if sure && (leave || e&through == 0) {
+			return all
 		}
 	}
-	return Unknown, false
-}
-
-func after(rules []rule, r rule) []rule {
-	for i := range rules {
-		if rules[i].target == r.target && strings.Join(rules[i].args, " ") == strings.Join(r.args, " ") {
-			return rules[i+1:]
-		}
-	}
-	return nil
+	return all | through
 }
 
 // matches says whether a rule is meant for the packet, and whether that is sure
@@ -229,7 +230,9 @@ func matches(args []string, p Packet) (yes, sure bool) {
 			}
 		case "--dst-type":
 			ok = value == "LOCAL" && p.Out == "" || value == "UNICAST" && p.Out != ""
-		case "--icmp-type", "--icmpv6-type":
+		case "--ctdir":
+			ok = value == "ORIGINAL"
+		case "--icmp-type", "--icmpv6-type", "--rt-type":
 			ok = false
 		case "--tcp-flags":
 			// Mask and flags: only SYN is set in a first packet
